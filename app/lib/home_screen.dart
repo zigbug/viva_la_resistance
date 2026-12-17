@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_singbox_client/flutter_singbox_client.dart';
 
@@ -23,8 +25,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    controller.init();
+    unawaited(controller.init());
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(controller.ensureRuntimePermissions());
       _checkForUpdate();
     });
   }
@@ -374,6 +377,17 @@ class _AdvancedCard extends StatelessWidget {
                 ),
               );
             },
+          ),
+          const Divider(height: 28),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.lock_outline),
+            title: const Text('Постоянный VPN (Always-On)'),
+            subtitle: const Text(
+              'Системная настройка: поднимать туннель после перезагрузки',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: controller.openVpnSettings,
           ),
           if (controller.coreVersion != null) ...[
             const SizedBox(height: 6),

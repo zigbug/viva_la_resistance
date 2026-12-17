@@ -74,6 +74,25 @@ class SingboxClient {
   /// [NetworkMode.vpn].
   Future<bool> requestVPNPermission() => _platform.requestVPNPermission();
 
+  /// `true` when the foreground-service notification can be shown.
+  /// On Android 13+ this is a runtime permission.
+  Future<bool> hasNotificationPermission() => _platform.hasNotificationPermission();
+
+  /// Requests POST_NOTIFICATIONS on Android 13+. Returns the granted state.
+  Future<bool> requestNotificationPermission() =>
+      _platform.requestNotificationPermission();
+
+  /// Whether battery optimisation is disabled for this app.
+  Future<bool> isIgnoringBatteryOptimizations() =>
+      _platform.isIgnoringBatteryOptimizations();
+
+  /// Opens the system "ignore battery optimisations" dialog.
+  Future<void> requestIgnoreBatteryOptimizations() =>
+      _platform.requestIgnoreBatteryOptimizations();
+
+  /// Opens the system VPN settings (where Always-On VPN can be enabled).
+  Future<void> openVpnSettings() => _platform.openVpnSettings();
+
   // ──── Service Lifecycle ───────────────────────────────────────────────────
 
   /// Starts the VPN or proxy service with the provided [options].

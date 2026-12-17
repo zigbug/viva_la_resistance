@@ -2,6 +2,8 @@ package dev.amirzr.singbox.engine
 
 import android.content.Context
 import android.util.Log
+import dev.amirzr.singbox.service.ServiceConfigStore
+import dev.amirzr.singbox.service.SessionOptions
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
 import java.io.File
@@ -76,13 +78,19 @@ object SingboxEngine {
      */
     fun ensureInitialized(context: Context) {
         if (_initialized) return
+        // A service restarted by Android (START_STICKY / boot) has no Flutter
+        // engine to call setup() with the app's real paths. Reuse the paths
+        // Flutter persisted instead of silently falling back to different ones.
+        val saved = ServiceConfigStore.loadPaths(context)
+        val base = saved?.get(0) ?: context.filesDir.absolutePath
+        val working = saved?.get(1) ?: "$base/working"
+        val temp = saved?.get(2) ?: context.cacheDir.absolutePath
         runCatching {
-            val base = context.filesDir.absolutePath
             setup(
                 context = context,
                 base = base,
-                working = "$base/working",
-                temp = context.cacheDir.absolutePath,
+                working = working,
+                temp = temp,
             )
         }
     }
@@ -98,6 +106,16 @@ object SingboxEngine {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to reload memory settings", e)
         }
+    }
+
+    /**
+     * Re-applies the per-session memory policy. Called by the services on
+     * every start, including a restored start after the process was killed —
+     * otherwise the low-device tuning silently resets to engine defaults.
+     */
+    fun applySessionMemory(options: SessionOptions) {
+        val m = options.memoryLimit
+        updateMemorySettings(m.enabled, m.limitMb, m.killConnections)
     }
 
     private fun buildSetupOptions(

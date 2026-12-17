@@ -154,7 +154,13 @@ class ConfigBuilder {
       ],
       'route': route,
       'experimental': {
-        'cache_file': {'enabled': true, 'path': 'cache.db'},
+        // Absolute path: a service restored after a process kill may start
+        // with a different working dir and would otherwise create a second,
+        // stale cache file.
+        'cache_file': {
+          'enabled': true,
+          'path': p.join(workingPath, 'cache.db'),
+        },
       },
     };
 

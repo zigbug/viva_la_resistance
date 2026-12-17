@@ -77,6 +77,9 @@ class SingboxProxyService : Service(), BoxPlatformInterface {
             return START_NOT_STICKY
         }
 
+        // Re-apply on restored starts too (see SingboxVPNService).
+        SingboxEngine.applySessionMemory(serviceConfig)
+
         val notif = ServiceNotificationHelper.buildNotification(
             this, serviceConfig.notification, serviceConfig.notification.title
         )
