@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Lets the TV box keep the VPN process alive while the screen is off. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <application
         android:label="Viva la Resistance"
         android:name="${applicationName}"
@@ -25,6 +28,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Restores the VPN after boot / app update (SDK sends DEVICE_BOOTED). -->
+        <receiver
+            android:name=".BootRestartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.amirzr.singbox.DEVICE_BOOTED" />
+            </intent-filter>
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

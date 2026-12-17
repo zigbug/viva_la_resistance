@@ -25,6 +25,17 @@ abstract class SingboxPlatformInterface extends PlatformInterface {
 
   Future<bool> requestVPNPermission();
 
+  /// Android runtime / device permissions needed for a stable background FGS.
+  Future<bool> hasNotificationPermission();
+
+  Future<bool> requestNotificationPermission();
+
+  Future<bool> isIgnoringBatteryOptimizations();
+
+  Future<void> requestIgnoreBatteryOptimizations();
+
+  Future<void> openVpnSettings();
+
   Future<void> connect(SessionOptions options);
 
   Future<void> disconnect();

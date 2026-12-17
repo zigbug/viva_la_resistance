@@ -22,6 +22,8 @@
     <!-- ── Notifications ─────────────────────────────────────────────────── -->
     <!-- Required: POST_NOTIFICATIONS runtime permission on Android 13+ (API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Required: PARTIAL_WAKE_LOCK keeps the Go core alive when the TV box sleeps -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- ── Boot receiver ─────────────────────────────────────────────────── -->
     <!-- Required: BootReceiver receives ACTION_BOOT_COMPLETED to re-broadcast
@@ -31,9 +33,12 @@
     <application>
 
         <!-- VPN Service -->
+        <!-- Separate process: killing the Flutter UI process on a 1-2 GB TV box
+             must not take the VPN down with it. -->
         <service
             android:name=".service.SingboxVPNService"
             android:exported="false"
+            android:process=":vpn"
             android:foregroundServiceType="systemExempted"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>

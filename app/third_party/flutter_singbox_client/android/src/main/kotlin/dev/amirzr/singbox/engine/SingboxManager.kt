@@ -81,11 +81,9 @@ class SingboxManager(private val context: Context) {
 
     fun connect(options: SessionOptions) {
         if (_serviceState.value != SingboxConstants.STATE_STOPPED) return
-        SingboxEngine.updateMemorySettings(
-            enabled = options.memoryLimit.enabled,
-            limitMb = options.memoryLimit.limitMb,
-            killConnections = options.memoryLimit.killConnections,
-        )
+        // The memory policy is applied inside the service on every start
+        // (see SingboxVPNService/SingboxProxyService). Doing it here would only
+        // affect the UI process once the service lives in its own process.
         val intent = buildServiceIntent(options.networkMode).apply {
             putExtra(SessionOptions.EXTRA_KEY, JSONObject(options.toMap()).toString())
         }
@@ -97,7 +95,8 @@ class SingboxManager(private val context: Context) {
         _serviceState.value = SingboxConstants.STATE_STARTING
     }
 
-    suspend fun connectAwait(options: SessionOptions, timeoutMs: Long = 15_000L): Result<Unit> {
+    // Slow eMMC on TV boxes can take well over 15s for the first core start.
+    suspend fun connectAwait(options: SessionOptions, timeoutMs: Long = 30_000L): Result<Unit> {
         connect(options)
         return try {
             withTimeout(timeoutMs) {

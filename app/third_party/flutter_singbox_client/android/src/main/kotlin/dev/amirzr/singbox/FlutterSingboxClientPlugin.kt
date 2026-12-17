@@ -1,12 +1,21 @@
 package dev.amirzr.singbox
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import dev.amirzr.singbox.engine.SingboxEngine
 import dev.amirzr.singbox.engine.SingboxManager
+import dev.amirzr.singbox.service.ServiceConfigStore
 import dev.amirzr.singbox.service.SessionOptions
 import dev.amirzr.singbox.service.SingboxProxyService
 import dev.amirzr.singbox.service.SingboxVPNService
@@ -36,6 +45,7 @@ class FlutterSingboxClientPlugin :
     companion object {
         private const val TAG = "SingboxClientPlugin"
         private const val VPN_PERMISSION_REQUEST = 0xBEEF
+        private const val NOTIFICATION_PERMISSION_REQUEST = 0xC0DE
     }
 
     private lateinit var methodChannel: MethodChannel
@@ -53,6 +63,7 @@ class FlutterSingboxClientPlugin :
     private var appContext: Context? = null
     private var activity: Activity? = null
     private var vpnPermissionResult: MethodChannel.Result? = null
+    private var notificationPermissionResult: MethodChannel.Result? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -178,6 +189,11 @@ class FlutterSingboxClientPlugin :
             // ── Lifecycle ────────────────────────────────────────────────
             "initialize" -> handleInitialize(call, result)
             "requestVPNPermission" -> handleRequestVpnPermission(result)
+            "hasNotificationPermission" -> result.success(hasNotificationPermission())
+            "requestNotificationPermission" -> handleRequestNotificationPermission(result)
+            "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
+            "requestIgnoreBatteryOptimizations" -> handleRequestIgnoreBatteryOptimizations(result)
+            "openVpnSettings" -> handleOpenVpnSettings(result)
             "connect" -> handleConnect(call, result)
             "disconnect" -> { manager.disconnect(); result.success(null) }
             "reloadConfig" -> { manager.reloadConfig(); result.success(null) }
@@ -225,14 +241,21 @@ class FlutterSingboxClientPlugin :
 
         try {
             val basePath = map["basePath"] as? String ?: ctx.filesDir.absolutePath
+            val workingPath = map["workingPath"] as? String ?: "${ctx.filesDir}/working"
+            val tempPath = map["tempPath"] as? String ?: ctx.cacheDir.absolutePath
             SingboxEngine.setup(
                 context = ctx,
                 base = basePath,
-                working = map["workingPath"] as? String ?: "${ctx.filesDir}/working",
-                temp = map["tempPath"] as? String ?: ctx.cacheDir.absolutePath,
+                working = workingPath,
+                temp = tempPath,
                 port = (map["commandServerPort"] as? Int) ?: 10086,
                 secret = map["commandServerSecret"] as? String ?: "",
             )
+            // A service restarted without Flutter must use the same directories.
+            ServiceConfigStore.savePaths(ctx, basePath, workingPath, tempPath)
+            // This process only validates/serialises configs. Keep its Go heap
+            // tiny so the VPN process (in its own process) gets the RAM.
+            SingboxEngine.updateMemorySettings(true, 24, false)
             manager.tryConnectToRunningService()
             result.success(null)
         } catch (e: Exception) {
@@ -259,6 +282,56 @@ class FlutterSingboxClientPlugin :
             vpnPermissionResult = result
             act.startActivityForResult(intent, VPN_PERMISSION_REQUEST)
         }
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        val ctx = appContext ?: return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            ctx, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun handleRequestNotificationPermission(result: MethodChannel.Result) {
+        val act = activity
+        if (hasNotificationPermission() || act == null) return result.success(hasNotificationPermission())
+        notificationPermissionResult = result
+        ActivityCompat.requestPermissions(
+            act,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST,
+        )
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val ctx = appContext ?: return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+    }
+
+    private fun handleRequestIgnoreBatteryOptimizations(result: MethodChannel.Result) {
+        val ctx = appContext
+        if (ctx == null || isIgnoringBatteryOptimizations()) return result.success(null)
+        runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${ctx.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            (activity ?: ctx).startActivity(intent)
+        }.onFailure { Log.w(TAG, "Cannot open battery optimization settings", it) }
+        result.success(null)
+    }
+
+    private fun handleOpenVpnSettings(result: MethodChannel.Result) {
+        val ctx = appContext
+        if (ctx == null) return result.success(null)
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure { Log.w(TAG, "Cannot open VPN settings", it) }
+        result.success(null)
     }
 
     private fun handleCheckConfig(call: MethodCall, result: MethodChannel.Result) {
@@ -456,6 +529,8 @@ class FlutterSingboxClientPlugin :
         stunEventChannel.setStreamHandler(null)
         cancelNetworkQualityTest()
         cancelStunTest()
+        vpnPermissionResult = null
+        notificationPermissionResult = null
         scope.cancel()
         channelJobs.clear()
         manager.dispose()
@@ -483,6 +558,11 @@ class FlutterSingboxClientPlugin :
         if (requestCode == VPN_PERMISSION_REQUEST) {
             vpnPermissionResult?.success(resultCode == Activity.RESULT_OK)
             vpnPermissionResult = null
+            return true
+        }
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            notificationPermissionResult?.success(hasNotificationPermission())
+            notificationPermissionResult = null
             return true
         }
         return false

@@ -59,6 +59,25 @@ class SingboxMethodChannel extends SingboxPlatformInterface {
   }
 
   @override
+  Future<bool> hasNotificationPermission() async =>
+      await _invoke<bool>('hasNotificationPermission') ?? true;
+
+  @override
+  Future<bool> requestNotificationPermission() async =>
+      await _invoke<bool>('requestNotificationPermission') ?? false;
+
+  @override
+  Future<bool> isIgnoringBatteryOptimizations() async =>
+      await _invoke<bool>('isIgnoringBatteryOptimizations') ?? false;
+
+  @override
+  Future<void> requestIgnoreBatteryOptimizations() =>
+      _invoke('requestIgnoreBatteryOptimizations');
+
+  @override
+  Future<void> openVpnSettings() => _invoke('openVpnSettings');
+
+  @override
   Future<void> connect(SessionOptions options) =>
       _invoke('connect', options.toMap());
 

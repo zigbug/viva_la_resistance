@@ -74,6 +74,10 @@ void main() {
 
     final inbound = (root['inbounds'] as List).first as Map;
     expect(inbound['mtu'], 1400);
+
+    // Must be absolute: a restored service may start with a different cwd.
+    final cache = (root['experimental'] as Map)['cache_file'] as Map;
+    expect(cache['path'], p.join('/tmp/engine/working', 'cache.db'));
   });
 
   test('core logs can be enabled explicitly', () {

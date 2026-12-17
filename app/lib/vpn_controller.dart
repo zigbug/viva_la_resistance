@@ -58,6 +58,19 @@ class VpnController extends ChangeNotifier {
   Timer? _uiNotifyTimer;
   bool _uiNotifyPending = false;
 
+  // "User wants the tunnel up" survives process death independently of the
+  // native service state. Without it an app cold start cannot tell a crash
+  // from an intentional disconnect.
+  bool _desiredConnected = false;
+  Timer? _restoreTimer;
+  int _restoreAttempts = 0;
+  static const int _maxRestoreAttempts = 6;
+  bool _initialized = false;
+  bool _disposed = false;
+  bool _permissionsRequested = false;
+
+  bool get wantsConnection => _desiredConnected;
+
   ServiceState get state => _state;
   Set<ServiceId> get services => Set.unmodifiable(_services);
   TunnelMode get mode => _mode;
@@ -95,6 +108,9 @@ class VpnController extends ChangeNotifier {
   bool get canEdit => _state.isIdle && !_busy;
 
   Future<void> init() async {
+    if (_initialized || _disposed) return;
+    _initialized = true;
+
     _services = {...config.defaultServices};
     if (_services.isEmpty) {
       _services = ServiceId.values.toSet();
@@ -121,6 +137,13 @@ class VpnController extends ChangeNotifier {
       if (state.isRunning || state.isIdle) {
         _busy = false;
       }
+      if (state.isRunning) {
+        _restoreAttempts = 0;
+        _restoreTimer?.cancel();
+        _restoreTimer = null;
+      } else if (state.isIdle) {
+        _scheduleRestore();
+      }
       _scheduleNotify(immediate: true);
     });
 
@@ -134,6 +157,7 @@ class VpnController extends ChangeNotifier {
           time: DateTime.now(),
         ),
       );
+      _scheduleRestore();
       _scheduleNotify(immediate: true);
     });
 
@@ -143,7 +167,28 @@ class VpnController extends ChangeNotifier {
     });
 
     _syncDiagnosticsSubscriptions();
+    // Cold start after the process was killed: restore the user's intent even
+    // if Android did not bring the sticky service back.
+    if (_desiredConnected && _state.isIdle) _scheduleRestore();
     _scheduleNotify(immediate: true);
+  }
+
+  /// Requests platform permissions that keep the foreground service alive.
+  /// Safe to call on every startup; each check is a no-op when already granted.
+  Future<void> ensureRuntimePermissions() async {
+    if (_permissionsRequested) return;
+    _permissionsRequested = true;
+    unawaited(_saveSettings());
+    try {
+      if (!await client.hasNotificationPermission()) {
+        await client.requestNotificationPermission();
+      }
+      if (!await client.isIgnoringBatteryOptimizations()) {
+        await client.requestIgnoreBatteryOptimizations();
+      }
+    } catch (_) {
+      // Permissions are best-effort: the VPN can still start without them.
+    }
   }
 
   File get _settingsFile => File(p.join(paths.base, 'settings.json'));
@@ -157,6 +202,28 @@ class VpnController extends ChangeNotifier {
       if (decoded is Map<String, dynamic>) {
         final v = decoded['diagnosticsEnabled'];
         if (v is bool) _diagnosticsEnabled = v;
+        final wanted = decoded['vpnEnabled'];
+        if (wanted is bool) _desiredConnected = wanted;
+        final savedMode = decoded['mode'];
+        if (savedMode is String) {
+          _mode = TunnelMode.values.firstWhere(
+            (m) => m.name == savedMode,
+            orElse: () => TunnelMode.domains,
+          );
+        }
+        final asked = decoded['permissionsRequested'];
+        if (asked is bool) _permissionsRequested = asked;
+        final savedServices = decoded['services'];
+        if (savedServices is List && savedServices.isNotEmpty) {
+          final parsed = savedServices
+              .whereType<String>()
+              .map((name) => ServiceId.values.firstWhere(
+                    (s) => s.name == name,
+                    orElse: () => ServiceId.youtube,
+                  ))
+              .toSet();
+          if (parsed.isNotEmpty) _services = parsed;
+        }
       }
     } catch (_) {
       // Ignore malformed settings; keep defaults.
@@ -168,7 +235,13 @@ class VpnController extends ChangeNotifier {
       final file = _settingsFile;
       await file.parent.create(recursive: true);
       await file.writeAsString(
-        jsonEncode({'diagnosticsEnabled': _diagnosticsEnabled}),
+        jsonEncode({
+          'diagnosticsEnabled': _diagnosticsEnabled,
+          'vpnEnabled': _desiredConnected,
+          'mode': _mode.name,
+          'services': _services.map((s) => s.name).toList(),
+          'permissionsRequested': _permissionsRequested,
+        }),
       );
     } catch (_) {
       // Best-effort persistence.
@@ -345,6 +418,37 @@ class VpnController extends ChangeNotifier {
     );
   }
 
+  /// Retries a tunnel the user asked for but that stopped on its own
+  /// (process kill, revoke by the system, core failure). Backs off and gives
+  /// up after [_maxRestoreAttempts] to avoid fighting another VPN app.
+  void _scheduleRestore() {
+    if (_disposed || !_desiredConnected) return;
+    if (_busy || _state.isTransitioning || _state.isRunning) return;
+    if (_restoreTimer != null) return;
+    if (_restoreAttempts >= _maxRestoreAttempts) return;
+
+    final seconds = _restoreAttempts >= 4 ? 30 : 2 * (1 << _restoreAttempts);
+    _restoreAttempts++;
+    _addLog(
+      LogEntry(
+        level: LogLevel.warn,
+        message: 'Tunnel lost unexpectedly; restore in ${seconds}s '
+            '(attempt $_restoreAttempts/$_maxRestoreAttempts)',
+        time: DateTime.now(),
+      ),
+    );
+    _restoreTimer = Timer(Duration(seconds: seconds), () {
+      _restoreTimer = null;
+      unawaited(_restoreOnce());
+    });
+  }
+
+  Future<void> _restoreOnce() async {
+    if (_disposed || !_desiredConnected) return;
+    if (_busy || !_state.isIdle) return;
+    await connect();
+  }
+
   void _scheduleNotify({bool immediate = false}) {
     if (immediate) {
       _uiNotifyTimer?.cancel();
@@ -448,6 +552,7 @@ class VpnController extends ChangeNotifier {
       _services.remove(service);
     }
     _error = null;
+    unawaited(_saveSettings());
     notifyListeners();
   }
 
@@ -455,6 +560,7 @@ class VpnController extends ChangeNotifier {
     if (!canEdit) return;
     _mode = mode;
     _error = null;
+    unawaited(_saveSettings());
     notifyListeners();
   }
 
@@ -463,6 +569,8 @@ class VpnController extends ChangeNotifier {
     if (_state.isRunning) {
       await disconnect();
     } else if (_state.isIdle) {
+      // A manual press starts a fresh retry budget.
+      _restoreAttempts = 0;
       await connect();
     }
   }
@@ -474,6 +582,13 @@ class VpnController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+
+    // Persist intent before starting: if the process dies mid-connect, a cold
+    // start or the watchdog still knows the tunnel was supposed to be up.
+    _desiredConnected = true;
+    _restoreTimer?.cancel();
+    _restoreTimer = null;
+    unawaited(_saveSettings());
 
     _busy = true;
     _error = null;
@@ -595,6 +710,9 @@ class VpnController extends ChangeNotifier {
       );
     } on VpnPermissionDenied catch (error) {
       _busy = false;
+      // Do not keep retrying a permission the user explicitly refused.
+      _desiredConnected = false;
+      unawaited(_saveSettings());
       _error = error.message;
       _addLog(
         LogEntry(
@@ -614,6 +732,7 @@ class VpnController extends ChangeNotifier {
           time: DateTime.now(),
         ),
       );
+      _scheduleRestore();
       notifyListeners();
     } catch (error) {
       _busy = false;
@@ -625,12 +744,19 @@ class VpnController extends ChangeNotifier {
           time: DateTime.now(),
         ),
       );
+      _scheduleRestore();
       notifyListeners();
     }
   }
 
   Future<void> disconnect() async {
     if (_busy || !_state.isRunning) return;
+    // Clear intent first so neither the watchdog nor a cold start reconnects.
+    _desiredConnected = false;
+    _restoreTimer?.cancel();
+    _restoreTimer = null;
+    _restoreAttempts = 0;
+    unawaited(_saveSettings());
     _busy = true;
     _error = null;
     _addLog(
@@ -664,6 +790,10 @@ class VpnController extends ChangeNotifier {
     }
   }
 
+  /// Opens Android VPN settings where the user can enable Always-On VPN —
+  /// the only reliable way to survive a reboot on modern Android versions.
+  Future<void> openVpnSettings() => client.openVpnSettings();
+
   void clearError() {
     if (_error == null) return;
     _error = null;
@@ -681,6 +811,10 @@ class VpnController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _restoreTimer?.cancel();
+    _restoreTimer = null;
     _uiNotifyTimer?.cancel();
     _stateSubscription?.cancel();
     _faultSubscription?.cancel();

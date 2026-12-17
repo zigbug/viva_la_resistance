@@ -7,6 +7,7 @@ import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import dev.amirzr.singbox.SingboxConstants
@@ -46,6 +47,12 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
     private var tunFd: android.os.ParcelFileDescriptor? = null
     private var networkMonitor: DefaultNetworkMonitor? = null
     @Volatile private var stopping = false
+
+    // Keep the CPU awake while the tunnel is up. libbox itself does not take a
+    // wake lock, so on TV boxes that go to sleep the Go runtime is frozen and
+    // the outbound connection dies — the exact "does not stay in background"
+    // symptom on low-end devices.
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var serviceConfig: SessionOptions = SessionOptions(config = "")
 
@@ -93,10 +100,15 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
             return START_NOT_STICKY
         }
 
+        // Must happen on every start, restored ones included: a killed process
+        // loses the in-memory settings that connect() had applied.
+        SingboxEngine.applySessionMemory(serviceConfig)
+
         val notif = ServiceNotificationHelper.buildNotification(
             this, serviceConfig.notification, serviceConfig.notification.title
         )
         startForeground(SingboxConstants.NOTIFICATION_ID, notif)
+        acquireWakeLock()
         manager.notifyServiceState(SingboxConstants.STATE_STARTING)
 
         val monitor = DefaultNetworkMonitor(applicationContext)
@@ -116,10 +128,26 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
         stopGracefully()
     }
 
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "viva:vpn_tunnel")
+            .also {
+                it.setReferenceCounted(false)
+                it.acquire()
+            }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
     fun stopGracefully() {
         if (stopping) return
         stopping = true
         ServiceConfigStore.clear(applicationContext)
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopScope.launch {
             runCatching { networkMonitor?.stopMonitoring() }
@@ -136,6 +164,7 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
     override fun onDestroy() {
         if (!stopping) {
             stopping = true
+            releaseWakeLock()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             runCatching { networkMonitor?.stopMonitoring() }
             networkMonitor = null
