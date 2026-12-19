@@ -22,6 +22,10 @@ object VpnAutoStart {
     private const val TAG = "VpnAutoStart"
 
     fun restoreIfNeeded(context: Context) {
+        if (!ServiceConfigStore.isWanted(context)) {
+            Log.i(TAG, "Session is not wanted — nothing to restore")
+            return
+        }
         val json = ServiceConfigStore.load(context)
         if (json.isNullOrBlank()) {
             Log.i(TAG, "No persisted session — nothing to restore")

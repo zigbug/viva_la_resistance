@@ -82,6 +82,14 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
 
         val intentJson = intent?.getStringExtra(SessionOptions.EXTRA_KEY)
         val restored = intentJson.isNullOrBlank()
+        // A restored start is only legal while the session is still wanted.
+        // An explicit "Стоп" writes wanted=0; a late sticky redelivery must
+        // not resurrect the tunnel.
+        if (restored && !ServiceConfigStore.isWanted(applicationContext)) {
+            Log.w(TAG, "Session no longer wanted — skipping restore")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val configJson = if (restored) ServiceConfigStore.load(applicationContext) else intentJson
         if (configJson.isNullOrBlank()) {
             Log.w(TAG, "No service config available for start")
