@@ -15,7 +15,6 @@ import io.nekohasekai.libbox.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -40,6 +39,7 @@ class SingboxProxyService : Service(), BoxPlatformInterface {
 
     private var helper: BoxService? = null
     private var networkMonitor: DefaultNetworkMonitor? = null
+
     @Volatile private var stopping = false
 
     private var serviceConfig: SessionOptions = SessionOptions(config = "")
@@ -52,6 +52,13 @@ class SingboxProxyService : Service(), BoxPlatformInterface {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == SingboxConstants.ACTION_STOP_SERVICE) {
+            Log.i(TAG, "Stop command received")
+            ServiceConfigStore.clear(applicationContext)
+            shutdown()
+            return START_NOT_STICKY
+        }
+
         if (helper != null) {
             Log.i(TAG, "onStartCommand ignored: service already running")
             return START_STICKY
@@ -89,6 +96,11 @@ class SingboxProxyService : Service(), BoxPlatformInterface {
             this, serviceConfig.notification, serviceConfig.notification.title
         )
         startForeground(SingboxConstants.NOTIFICATION_ID, notif)
+        ServiceConfigStore.saveState(
+            applicationContext,
+            SingboxConstants.MODE_PROXY,
+            SingboxConstants.SERVICE_STATE_STARTING,
+        )
         manager.notifyServiceState(SingboxConstants.STATE_STARTING)
 
         val monitor = DefaultNetworkMonitor(applicationContext)
@@ -102,32 +114,36 @@ class SingboxProxyService : Service(), BoxPlatformInterface {
         return START_STICKY
     }
 
-    fun stopGracefully() {
-        if (stopping) return
-        stopping = true
-        ServiceConfigStore.clear(applicationContext)
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    fun shutdown() {
+        synchronized(this) {
+            if (stopping) return
+            stopping = true
+        }
+
+        Log.i(TAG, "Shutting down proxy service")
+        ServiceConfigStore.saveState(
+            applicationContext,
+            SingboxConstants.MODE_PROXY,
+            SingboxConstants.SERVICE_STATE_STOPPED,
+        )
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
+
         stopScope.launch {
             runCatching { networkMonitor?.stopMonitoring() }
             networkMonitor = null
             runCatching { helper?.stop() }
             helper = null
-            runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
             withContext(Dispatchers.Main) { runCatching { stopSelf() } }
         }
     }
 
+    fun stopGracefully() = shutdown()
+
     override fun onDestroy() {
-        if (!stopping) {
-            stopping = true
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            runCatching { networkMonitor?.stopMonitoring() }
-            networkMonitor = null
-            runCatching { helper?.stop() }
-            helper = null
-            runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
-        }
-        stopScope.cancel()
+        shutdown()
         instance = null
         super.onDestroy()
     }

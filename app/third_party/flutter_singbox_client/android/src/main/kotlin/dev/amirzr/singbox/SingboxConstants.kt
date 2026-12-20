@@ -23,6 +23,17 @@ object SingboxConstants {
     const val STATE_STARTED = 2
     const val STATE_STOPPING = 3
 
+    // Explicit stop delivered to the service as onStartCommand action. Needed
+    // because the UI process cannot call methods on a service instance that
+    // lives in the `:vpn` process.
+    const val ACTION_STOP_SERVICE = "dev.amirzr.singbox.action.STOP_SERVICE"
+
+    // Service state persisted by the service process and read by the UI.
+    const val SERVICE_STATE_PENDING = "pending"
+    const val SERVICE_STATE_STARTING = "starting"
+    const val SERVICE_STATE_STARTED = "started"
+    const val SERVICE_STATE_STOPPED = "stopped"
+
     // NetworkMode values — mirror Dart NetworkMode enum
     const val MODE_VPN = "vpn"
     const val MODE_PROXY = "proxy"

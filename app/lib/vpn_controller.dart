@@ -685,7 +685,9 @@ class VpnController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    if (_busy || !_state.isRunning) return;
+    // Never gate this on the cached state: the tunnel runs in another process
+    // and a stale "stopped" must not make the button a no-op.
+    if (_busy) return;
     _busy = true;
     _error = null;
     _addLog(
@@ -698,13 +700,30 @@ class VpnController extends ChangeNotifier {
     notifyListeners();
     try {
       await client.disconnect();
-      _addLog(
-        LogEntry(
-          level: LogLevel.info,
-          message: 'VPN service stopped',
-          time: DateTime.now(),
-        ),
-      );
+      // Native waits until the TUN is really closed (or a short timeout).
+      final state = await client.getServiceState();
+      _state = state;
+      if (state.isIdle) {
+        _busy = false;
+        _addLog(
+          LogEntry(
+            level: LogLevel.info,
+            message: 'VPN service stopped',
+            time: DateTime.now(),
+          ),
+        );
+      } else if (state.isRunning) {
+        _busy = false;
+        _error = 'VPN всё ещё активен. Нажмите «Отключить» ещё раз.';
+        _addLog(
+          LogEntry(
+            level: LogLevel.error,
+            message: 'Service still running after disconnect',
+            time: DateTime.now(),
+          ),
+        );
+      }
+      // "starting"/"stopping": the state stream clears _busy when it settles.
     } catch (error) {
       _busy = false;
       _error = _humanize(error);
@@ -715,8 +734,8 @@ class VpnController extends ChangeNotifier {
           time: DateTime.now(),
         ),
       );
-      notifyListeners();
     }
+    notifyListeners();
   }
 
   /// Opens Android VPN settings where the user can enable Always-On VPN —
