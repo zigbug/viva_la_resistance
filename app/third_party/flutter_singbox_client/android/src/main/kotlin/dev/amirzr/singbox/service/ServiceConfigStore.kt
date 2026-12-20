@@ -21,6 +21,14 @@ object ServiceConfigStore {
     private const val CONFIG_FILE = "active_session.json"
     private const val PATHS_FILE = "engine_paths.txt"
     private const val WANTED_FILE = "wanted"
+    private const val STATE_FILE = "service_state"
+
+    /**
+     * Where the service really is, shared between processes.
+     * [pid] is the process that wrote the record — used to detect a dead
+     * `:vpn` process whose state file was left behind by a crash/kill.
+     */
+    data class PersistedState(val mode: String, val state: String, val pid: Int?)
 
     private fun stateDir(context: Context): File =
         File(context.filesDir, DIR).apply { mkdirs() }
@@ -61,6 +69,28 @@ object ServiceConfigStore {
     fun isWanted(context: Context): Boolean {
         val file = File(stateDir(context), WANTED_FILE)
         return file.exists() && file.readText(Charsets.UTF_8).trim() == "1"
+    }
+
+    /**
+     * Records where the service actually is ("pending", "starting", "started",
+     * "stopped") together with the writing process id. The UI process reads
+     * this instead of trusting its own in-memory copy or the command socket.
+     */
+    fun saveState(context: Context, mode: String, state: String) {
+        writeAtomic(
+            File(stateDir(context), STATE_FILE),
+            "$mode|$state|${android.os.Process.myPid()}",
+        )
+    }
+
+    fun readState(context: Context): PersistedState? {
+        val file = File(stateDir(context), STATE_FILE)
+        if (!file.exists()) return null
+        return runCatching {
+            val parts = file.readText(Charsets.UTF_8).trim().split('|')
+            if (parts.size < 2 || parts[0].isEmpty() || parts[1].isEmpty()) return null
+            PersistedState(parts[0], parts[1], parts.getOrNull(2)?.toIntOrNull())
+        }.getOrNull()
     }
 
     fun savePaths(context: Context, base: String, working: String, temp: String) {

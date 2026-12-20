@@ -19,7 +19,7 @@ import io.nekohasekai.libbox.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -29,6 +29,10 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
 
     companion object {
         private const val TAG = "SingboxVPNService"
+
+        /** If libbox does not let go of the core within this window, the
+         *  `:vpn` process is terminated — the TUN is already closed by then. */
+        private const val CORE_STOP_GRACE_MS = 4_000L
 
         @Volatile
         var instance: SingboxVPNService? = null
@@ -46,6 +50,7 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
     private var helper: BoxService? = null
     private var tunFd: android.os.ParcelFileDescriptor? = null
     private var networkMonitor: DefaultNetworkMonitor? = null
+
     @Volatile private var stopping = false
 
     // Keep the CPU awake while the tunnel is up. libbox itself does not take a
@@ -64,6 +69,16 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Explicit stop command from the UI process / notification. The UI
+        // cannot call stopGracefully() on this instance because it lives in
+        // another process, so it asks through the intent.
+        if (intent?.action == SingboxConstants.ACTION_STOP_SERVICE) {
+            Log.i(TAG, "Stop command received")
+            ServiceConfigStore.clear(applicationContext)
+            shutdown()
+            return START_NOT_STICKY
+        }
+
         if (prepare(this) != null) {
             Log.w(TAG, "VPN permission not granted")
             manager.notifyAlert("VPN permission required")
@@ -117,6 +132,11 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
         )
         startForeground(SingboxConstants.NOTIFICATION_ID, notif)
         acquireWakeLock()
+        ServiceConfigStore.saveState(
+            applicationContext,
+            SingboxConstants.MODE_VPN,
+            SingboxConstants.SERVICE_STATE_STARTING,
+        )
         manager.notifyServiceState(SingboxConstants.STATE_STARTING)
 
         val monitor = DefaultNetworkMonitor(applicationContext)
@@ -151,38 +171,67 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
         wakeLock = null
     }
 
-    fun stopGracefully() {
-        if (stopping) return
-        stopping = true
-        ServiceConfigStore.clear(applicationContext)
+    /** Closes the TUN device — this is what actually detaches the VPN
+     *  interface from the system, independent of the Go core. */
+    private fun closeTun() {
+        runCatching { tunFd?.close() }
+        tunFd = null
+    }
+
+    /**
+     * Tears the tunnel down so it can never be left alive:
+     *  1. the TUN fd is closed synchronously (the VPN indicator disappears
+     *     and traffic stops being routed through us immediately);
+     *  2. the Go core is stopped off the main thread, with a hard watchdog
+     *     that terminates the `:vpn` process if libbox wedges.
+     *
+     * Safe to call from the main thread (onStartCommand / onDestroy) and
+     * idempotent.
+     */
+    fun shutdown() {
+        synchronized(this) {
+            if (stopping) return
+            stopping = true
+        }
+
+        Log.i(TAG, "Shutting down VPN service")
         releaseWakeLock()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        // Detach the interface FIRST, before anything that could block: once
+        // the TUN fd is closed the VPN indicator is gone and traffic no longer
+        // goes through us, even if the core shutdown below wedges.
+        closeTun()
+        // Only now is the tunnel really down.
+        ServiceConfigStore.saveState(
+            applicationContext,
+            SingboxConstants.MODE_VPN,
+            SingboxConstants.SERVICE_STATE_STOPPED,
+        )
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
+
         stopScope.launch {
+            val watchdog = launch {
+                delay(CORE_STOP_GRACE_MS)
+                Log.w(TAG, "Core shutdown wedged — terminating :vpn process")
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
             runCatching { networkMonitor?.stopMonitoring() }
             networkMonitor = null
             runCatching { helper?.stop() }
             helper = null
-            runCatching { tunFd?.close() }
-            tunFd = null
-            runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
+            watchdog.cancel()
             withContext(Dispatchers.Main) { runCatching { stopSelf() } }
         }
     }
 
+    fun stopGracefully() = shutdown()
+
     override fun onDestroy() {
-        if (!stopping) {
-            stopping = true
-            releaseWakeLock()
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            runCatching { networkMonitor?.stopMonitoring() }
-            networkMonitor = null
-            runCatching { helper?.stop() }
-            helper = null
-            runCatching { tunFd?.close() }
-            tunFd = null
-            runCatching { manager.notifyServiceState(SingboxConstants.STATE_STOPPED) }
-        }
-        stopScope.cancel()
+        // Covers the plain stopService() path from the system / UI process:
+        // the TUN must not outlive the service.
+        shutdown()
         instance = null
         super.onDestroy()
     }
@@ -260,6 +309,11 @@ class SingboxVPNService : VpnService(), BoxPlatformInterface {
         }
 
         val pfd = builder.establish() ?: run { Log.e(TAG, "establish() returned null"); return -1 }
+        // If shutdown won the race, do not keep a fresh TUN alive.
+        if (stopping) {
+            runCatching { pfd.close() }
+            return -1
+        }
         tunFd = pfd
         return pfd.fd
     }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ActivityCompat
@@ -46,6 +47,7 @@ class FlutterSingboxClientPlugin :
         private const val TAG = "SingboxClientPlugin"
         private const val VPN_PERMISSION_REQUEST = 0xBEEF
         private const val NOTIFICATION_PERMISSION_REQUEST = 0xC0DE
+        private const val DISCONNECT_WAIT_MS = 3_000L
     }
 
     private lateinit var methodChannel: MethodChannel
@@ -89,6 +91,9 @@ class FlutterSingboxClientPlugin :
         appContext = ctx
 
         manager = SingboxManager.getInstance(ctx)
+        // The VPN service lives in the `:vpn` process. Keep the UI-process
+        // state in sync with what the service writes to disk.
+        manager.startUiSync()
 
         methodChannel = MethodChannel(binding.binaryMessenger, SingboxConstants.CHANNEL)
         methodChannel.setMethodCallHandler(::onMethodCall)
@@ -195,9 +200,9 @@ class FlutterSingboxClientPlugin :
             "requestIgnoreBatteryOptimizations" -> handleRequestIgnoreBatteryOptimizations(result)
             "openVpnSettings" -> handleOpenVpnSettings(result)
             "connect" -> handleConnect(call, result)
-            "disconnect" -> { manager.disconnect(); result.success(null) }
+            "disconnect" -> handleDisconnect(result)
             "reloadConfig" -> { manager.reloadConfig(); result.success(null) }
-            "getServiceState" -> result.success(manager.serviceState.value)
+            "getServiceState" -> result.success(manager.refreshServiceState())
             "getVersion" -> result.success(SingboxConstants.PLUGIN_VERSION)
             "getCoreVersion" -> result.success(SingboxEngine.version())
 
@@ -266,10 +271,29 @@ class FlutterSingboxClientPlugin :
     private fun handleConnect(call: MethodCall, result: MethodChannel.Result) {
         val map = call.arguments as? Map<*, *> ?: return result.error("BAD_ARGS", "Expected map", null)
         scope.launch {
-            val options = SessionOptions.fromMap(map)
-            val r = manager.connectAwait(options)
+            val r = runCatching {
+                val options = SessionOptions.fromMap(map)
+                manager.connectAwait(options)
+            }.getOrElse { Result.failure(it) }
             if (r.isSuccess) result.success(null)
             else result.error("CONNECT_FAILED", r.exceptionOrNull()?.message, null)
+        }
+    }
+
+    private fun handleDisconnect(result: MethodChannel.Result) {
+        manager.disconnect()
+        scope.launch {
+            // Wait until the service really detached (the TUN is closed
+            // synchronously in its shutdown) so Dart never reports "stopped"
+            // for a tunnel that is still up, and gets the state right back.
+            withContext(Dispatchers.IO) {
+                val deadline = SystemClock.elapsedRealtime() + DISCONNECT_WAIT_MS
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (manager.refreshServiceState() == SingboxConstants.STATE_STOPPED) break
+                    delay(80)
+                }
+            }
+            result.success(null)
         }
     }
 
@@ -533,6 +557,7 @@ class FlutterSingboxClientPlugin :
         notificationPermissionResult = null
         scope.cancel()
         channelJobs.clear()
+        manager.stopUiSync()
         manager.dispose()
         appContext = null
     }

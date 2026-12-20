@@ -50,9 +50,21 @@ class BoxService(
         }
     }
 
+    private fun writeServiceState(state: String) {
+        val mode = if (service is android.net.VpnService) {
+            SingboxConstants.MODE_VPN
+        } else {
+            SingboxConstants.MODE_PROXY
+        }
+        runCatching {
+            ServiceConfigStore.saveState(service.applicationContext, mode, state)
+        }
+    }
+
     private suspend fun startCore() {
         if (config.config.isBlank()) {
             manager.notifyAlert("No profile content provided")
+            writeServiceState(SingboxConstants.SERVICE_STATE_STOPPED)
             ServiceConfigStore.clear(service.applicationContext)
             withContext(Dispatchers.Main) { service.stopSelf() }
             return
@@ -63,12 +75,14 @@ class BoxService(
         } catch (e: Exception) {
             Log.e(TAG, "Core start failed", e)
             manager.notifyAlert("Core failed: ${e.message}")
+            writeServiceState(SingboxConstants.SERVICE_STATE_STOPPED)
             ServiceConfigStore.clear(service.applicationContext)
             withContext(Dispatchers.Main) { service.stopSelf() }
             return
         }
 
         Log.i(TAG, "Sing-box core started")
+        writeServiceState(SingboxConstants.SERVICE_STATE_STARTED)
         manager.notifyServiceStarted()
     }
 
