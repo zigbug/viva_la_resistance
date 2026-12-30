@@ -1,0 +1,14 @@
+{
+  "name": "Viva la Resistance",
+  "address": "95.182.85.196",
+  "port": 443,
+  "uuid": "87f4169b-ad2a-4912-a822-df40ed8302e3",
+  "flow": "xtls-rprx-vision",
+  "server_name": "vlr.905911.ru",
+  "reality_public_key": "iP-iKpa93JTjgLdaKa85_BPcpWlrt1z9c-ZAj4Or7AY",
+  "reality_short_id": "f1fc418a00540e8a",
+  "services": {
+    "youtube": true,
+    "instagram": true
+  }
+}

@@ -56,6 +56,26 @@ void main() {
     );
     expect(proxyRule['rule_set'], contains('geosite-instagram'));
 
+    // Google login/static hosts for in-app YouTube must also go via proxy
+    // when the YouTube service is enabled in domain mode.
+    final authProxyRule = rules.firstWhere(
+      (r) =>
+          r['outbound'] == 'proxy' &&
+          r['domain_suffix'] is List &&
+          (r['domain_suffix'] as List).contains('google.com'),
+    );
+    expect(authProxyRule['domain_suffix'], contains('gstatic.com'));
+    expect(
+      rules.any(
+        (r) =>
+            r['protocol'] == 'quic' &&
+            r['action'] == 'reject' &&
+            r['domain_suffix'] is List &&
+            (r['domain_suffix'] as List).contains('google.com'),
+      ),
+      isTrue,
+    );
+
     final ruleSets = (route['rule_set'] as List).cast<Map>();
     expect(ruleSets.map((item) => item['tag']), [
       'geosite-youtube',
@@ -71,6 +91,15 @@ void main() {
     expect(dns['final'], 'dns-proxy');
     final dnsRules = (dns['rules'] as List).cast<Map>();
     expect(dnsRules.any((r) => r['rule_set'] == 'geosite-youtube'), isTrue);
+    expect(
+      dnsRules.any(
+        (r) =>
+            r['server'] == 'dns-proxy' &&
+            r['domain_suffix'] is List &&
+            (r['domain_suffix'] as List).contains('google.com'),
+      ),
+      isTrue,
+    );
 
     final inbound = (root['inbounds'] as List).first as Map;
     expect(inbound['mtu'], 1400);

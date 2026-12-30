@@ -25,10 +25,21 @@ extension TunnelModeInfo on TunnelMode {
 class ConfigBuilder {
   const ConfigBuilder._();
 
+  /// Google hosts needed for YouTube sign-in and related static/API requests.
+  /// They are not part of geosite-youtube, so in domain mode they must be
+  /// routed explicitly to make account login work through the VPN.
+  static const youtubeAuthDomains = [
+    'google.com',
+    'gstatic.com',
+    'googleapis.com',
+    'googleusercontent.com',
+  ];
+
   /// Сборка-time override: `--dart-define=VIVA_CORE_LOGS=true` включает
   /// подробные логи ядра по умолчанию (до переключения в настройках).
-  static const bool enableCoreLogsByDefault =
-      bool.fromEnvironment('VIVA_CORE_LOGS');
+  static const bool enableCoreLogsByDefault = bool.fromEnvironment(
+    'VIVA_CORE_LOGS',
+  );
 
   static String build({
     required AppConfig config,
@@ -67,10 +78,25 @@ class ConfigBuilder {
         'rule_set': tags,
         'action': 'reject',
       });
-      routeRules.add({
-        'rule_set': tags,
-        'outbound': 'proxy',
-      });
+      routeRules.add({'rule_set': tags, 'outbound': 'proxy'});
+      if (services.contains(ServiceId.youtube)) {
+        // Login to Google (accounts.google.com, gstatic, googleapis, etc.)
+        // must go through the proxy as well; otherwise the in-app YouTube
+        // WebView signs in directly and login may fail or be geo-mismatched.
+        routeRules.add({
+          'protocol': 'quic',
+          'domain_suffix': youtubeAuthDomains,
+          'action': 'reject',
+        });
+        routeRules.add({
+          'domain_suffix': youtubeAuthDomains,
+          'outbound': 'proxy',
+        });
+        dnsRules.add({
+          'domain_suffix': youtubeAuthDomains,
+          'server': 'dns-proxy',
+        });
+      }
     }
 
     routeRules.add({'ip_is_private': true, 'outbound': 'direct'});

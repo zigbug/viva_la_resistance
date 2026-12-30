@@ -9,6 +9,7 @@ import 'log_viewer.dart';
 import 'server_setup_screen.dart';
 import 'update_check.dart';
 import 'vpn_controller.dart';
+import 'youtube_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller});
@@ -103,6 +104,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                       const SizedBox(height: 16),
+                      _YouTubeCard(controller: controller),
+                      const SizedBox(height: 12),
                       _AdvancedCard(controller: controller),
                     ],
                   ),
@@ -177,7 +180,9 @@ class _StatusCard extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: borderRadius,
             border: Border.all(
-              color: active ? color.withValues(alpha: 0.65) : theme.dividerColor,
+              color: active
+                  ? color.withValues(alpha: 0.65)
+                  : theme.dividerColor,
             ),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
@@ -261,6 +266,48 @@ class _ErrorCard extends StatelessWidget {
             tooltip: 'Скрыть',
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _YouTubeCard extends StatelessWidget {
+  const _YouTubeCard({required this.controller});
+
+  final VpnController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        leading: Icon(
+          Icons.play_circle_outline,
+          size: 34,
+          color: theme.colorScheme.primary,
+        ),
+        title: const Text(
+          'YouTube',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(
+          controller.isRunning
+              ? 'Открыть в приложении через VPN'
+              : 'Открыть в приложении — подключите VPN, чтобы смотреть через сервер',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => YouTubeScreen(controller: controller),
+            ),
+          );
+        },
       ),
     );
   }
