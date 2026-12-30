@@ -155,16 +155,14 @@ class _YouTubeScreenState extends State<YouTubeScreen> {
 
   void _onControllerChanged() {
     final isRunning = widget.controller.isRunning;
-    if (isRunning && !_wasVpnRunning) {
-      _wasVpnRunning = isRunning;
-      if (mounted) setState(() {});
+    if (isRunning == _wasVpnRunning) return;
+    _wasVpnRunning = isRunning;
+    if (mounted) setState(() {});
+    if (isRunning) {
       // Reload the current page so it is fetched through the fresh tunnel
       // instead of reusing direct connections opened before VPN was on.
       unawaited(_webViewController.reload().catchError((_) {}));
-      return;
     }
-    _wasVpnRunning = isRunning;
-    if (mounted) setState(() {});
   }
 
   Future<void> _handleBack() async {

@@ -45,6 +45,7 @@ dependencies:
       ref: 02c3d48
   webview_flutter: ^4.14.1
   webview_flutter_android: ^4.14.1
+  device_info_plus: ^12.4.0
 
 
 dev_dependencies:

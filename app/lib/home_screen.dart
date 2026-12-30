@@ -23,6 +23,17 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   VpnController get controller => widget.controller;
 
+  Widget? _cachedBody;
+
+  Future<void> _openYouTube() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => YouTubeScreen(controller: controller),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -66,6 +77,15 @@ class _HomeScreenState extends State<HomeScreen> {
       body: ListenableBuilder(
         listenable: controller,
         builder: (context, _) {
+          // The home route stays mounted under the YouTube screen. Do not
+          // rebuild its whole tree on every controller/traffic notification
+          // while another route is on top — this is noticeable on weak TV
+          // boxes during video playback.
+          final route = ModalRoute.of(context);
+          if (route != null && !route.isCurrent && _cachedBody != null) {
+            return _cachedBody!;
+          }
+
           final state = controller.state;
           final connected = state == ServiceState.started;
           final transitioning = state.isTransitioning || controller.busy;
@@ -75,7 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ServiceState.stopped => Colors.grey,
           };
 
-          return SafeArea(
+          final body = SafeArea(
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 560),
@@ -104,7 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                       const SizedBox(height: 16),
-                      _YouTubeCard(controller: controller),
+                      _YouTubeCard(onOpen: _openYouTube),
                       const SizedBox(height: 12),
                       _AdvancedCard(controller: controller),
                     ],
@@ -113,6 +133,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           );
+          _cachedBody = body;
+          return body;
         },
       ),
     );
@@ -272,9 +294,9 @@ class _ErrorCard extends StatelessWidget {
 }
 
 class _YouTubeCard extends StatelessWidget {
-  const _YouTubeCard({required this.controller});
+  const _YouTubeCard({required this.onOpen});
 
-  final VpnController controller;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -293,21 +315,13 @@ class _YouTubeCard extends StatelessWidget {
           style: TextStyle(fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          controller.isRunning
-              ? 'Открыть в приложении через VPN'
-              : 'Открыть в приложении — подключите VPN, чтобы смотреть через сервер',
+          'Открыть в приложении через VPN',
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
         trailing: const Icon(Icons.chevron_right),
-        onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => YouTubeScreen(controller: controller),
-            ),
-          );
-        },
+        onTap: onOpen,
       ),
     );
   }

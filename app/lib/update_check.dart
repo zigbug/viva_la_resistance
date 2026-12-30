@@ -1,8 +1,40 @@
 import 'dart:io' show Platform;
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:update_from_server/update_from_server.dart';
+
+/// ABI names used by the release workflow (`--split-per-abi`).
+const _androidUpdateArchs = <String>['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+
+/// Chooses the update channel matching the device ABI.
+///
+/// [supportedAbis] is ordered by preference (most preferred first), so the
+/// first ABI that has a split release wins. Anything unknown falls back to
+/// the universal release channel.
+String selectAndroidUpdateArch(List<String> supportedAbis) {
+  for (final abi in supportedAbis) {
+    if (_androidUpdateArchs.contains(abi)) return abi;
+  }
+  return 'universal';
+}
+
+Future<String> _updateArch() async {
+  if (!Platform.isAndroid) return 'universal';
+  try {
+    final info = await DeviceInfoPlugin().androidInfo;
+    return selectAndroidUpdateArch(info.supportedAbis);
+  } catch (e) {
+    debugPrint('Could not detect Android ABI: $e');
+    return 'universal';
+  }
+}
+
+bool _isCompatibleArch(String releaseArch, String deviceArch) {
+  if (releaseArch.isEmpty || releaseArch == 'universal') return true;
+  return releaseArch == deviceArch;
+}
 
 Future<void> checkForAppUpdate(
   BuildContext context, {
@@ -13,11 +45,12 @@ Future<void> checkForAppUpdate(
     appKey: 'viva_la_resistance',
   );
   try {
+    final arch = await _updateArch();
     final packageInfo = await PackageInfo.fromPlatform();
     final update = await client.check(
       platform: _updatePlatform(),
       channel: 'stable',
-      arch: 'universal',
+      arch: arch,
       currentVersion: packageInfo.version,
       currentBuildNumber: int.tryParse(packageInfo.buildNumber),
     );
@@ -25,6 +58,15 @@ Future<void> checkForAppUpdate(
       if (manual && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Установлена последняя версия')),
+        );
+      }
+      return;
+    }
+    if (!_isCompatibleArch(update.arch, arch)) {
+      debugPrint('Ignoring update for ${update.arch}: device ABI is $arch');
+      if (manual && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Нет обновления для архитектуры $arch')),
         );
       }
       return;
@@ -146,8 +188,7 @@ Future<void> _downloadAndInstallUpdate(
       onProgress: (received, total) {
         if (total > 0) {
           progress.value = received / total;
-          status.value =
-              '${_formatBytes(received)} / ${_formatBytes(total)}';
+          status.value = '${_formatBytes(received)} / ${_formatBytes(total)}';
         } else {
           progress.value = null;
           status.value = _formatBytes(received);
